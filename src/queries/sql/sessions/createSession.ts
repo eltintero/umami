@@ -5,9 +5,8 @@ import prisma from '@/lib/prisma';
 
 const FUNCTION_NAME = 'createSession';
 
-export async function createSession(data: Prisma.SessionCreateInput) {
-  const { writeRawQuery } = prisma;
-  const normalizedData: Prisma.SessionCreateInput = {
+export function buildSessionRow(data: Prisma.SessionCreateInput) {
+  return {
     ...data,
     browser: truncateString(data.browser, FIELD_LENGTH.browser),
     os: truncateString(data.os, FIELD_LENGTH.os),
@@ -19,6 +18,11 @@ export async function createSession(data: Prisma.SessionCreateInput) {
     city: truncateString(data.city, FIELD_LENGTH.city),
     distinctId: truncateString(data.distinctId, FIELD_LENGTH.distinctId),
   };
+}
+
+export async function createSession(data: Prisma.SessionCreateInput) {
+  const { writeRawQuery } = prisma;
+  const normalizedData = buildSessionRow(data);
 
   await writeRawQuery(
     `

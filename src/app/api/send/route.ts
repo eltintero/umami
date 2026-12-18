@@ -7,6 +7,7 @@ import { getClientInfo, hasBlockedIp } from '@/lib/detect';
 import { truncateString } from '@/lib/format';
 import { createToken, parseToken } from '@/lib/jwt';
 import { fetchWebsite } from '@/lib/load';
+import { canBatchPageview, queuePageview } from '@/lib/pageview-queue';
 import { parseRequest } from '@/lib/request';
 import { badRequest, forbidden, json, serverError } from '@/lib/response';
 import { safeDecodeURI, safeDecodeURIComponent } from '@/lib/url';
@@ -62,6 +63,7 @@ export async function POST(request: Request) {
 
     // Cache check
     let cache: CollectionCache | null = null;
+    let batch = false;
 
     if (websiteId) {
       const cacheHeader = request.headers.get('x-umami-cache');
@@ -75,7 +77,9 @@ export async function POST(request: Request) {
       }
 
       // Find website. Account collection blocks are enforced by the cloud gateway.
-      if (!cache?.websiteId) {
+      // Only explicitly enrolled sites may defer the lookup until the batch commits.
+      batch = !clickhouse.enabled && !cache?.sessionLinkId && canBatchPageview(type, payload);
+      if (!batch && (!cache?.websiteId || cache.pendingPageview)) {
         const website = await fetchWebsite(websiteId);
 
         if (!website) {
@@ -119,24 +123,28 @@ export async function POST(request: Request) {
       claimSession: tryClaimAnonymousSession,
     });
 
-    const shouldEnsureSession = !clickhouse.enabled && sessionDrift;
+    const session = {
+      id: sessionId,
+      websiteId: sourceId,
+      browser,
+      os,
+      device,
+      screen,
+      language,
+      country,
+      region,
+      city,
+      distinctId,
+      createdAt,
+    };
 
-    // Create a session if not found
-    if ((!clickhouse.enabled && !cache?.sessionId) || shouldEnsureSession) {
-      await createSession({
-        id: sessionId,
-        websiteId: sourceId,
-        browser,
-        os,
-        device,
-        screen,
-        language,
-        country,
-        region,
-        city,
-        distinctId,
-        createdAt,
-      });
+    // A direct event can follow a pageview before the queued session has been inserted.
+    if (
+      !batch &&
+      !clickhouse.enabled &&
+      (!cache?.sessionId || sessionDrift || cache.pendingPageview)
+    ) {
+      await createSession(session);
     }
 
     if (type === COLLECTION_TYPE.event) {
@@ -204,7 +212,7 @@ export async function POST(request: Request) {
             ? EVENT_TYPE.customEvent
             : EVENT_TYPE.pageView;
 
-      await saveEvent({
+      const event = {
         websiteId: sourceId,
         sessionId,
         visitId,
@@ -250,7 +258,13 @@ export async function POST(request: Request) {
         ttclid,
         lifatid,
         twclid,
-      });
+      };
+
+      if (batch) {
+        await queuePageview(session, event);
+      } else {
+        await saveEvent(event);
+      }
     } else if (type === COLLECTION_TYPE.identify) {
       if (websiteId && distinctId) {
         const newLinkId = hash(sessionId, distinctId);
@@ -318,7 +332,15 @@ export async function POST(request: Request) {
     }
 
     const token = createToken(
-      { websiteId, sessionId, visitId, iat, sessionLinkId, type: CACHE_TOKEN_TYPE },
+      {
+        websiteId,
+        sessionId,
+        visitId,
+        iat,
+        sessionLinkId,
+        pendingPageview: batch || undefined,
+        type: CACHE_TOKEN_TYPE,
+      },
       secret(),
     );
 

@@ -70,7 +70,7 @@ export async function saveEvent(args: SaveEventArgs) {
   });
 }
 
-async function relationalQuery({
+export function buildEventRow({
   websiteId,
   sessionId,
   visitId,
@@ -84,7 +84,6 @@ async function relationalQuery({
   referrerQuery,
   referrerDomain,
   eventName,
-  eventData,
   tag,
   utmSource,
   utmMedium,
@@ -103,10 +102,8 @@ async function relationalQuery({
   fcp,
   ttfb,
 }: SaveEventArgs) {
-  const websiteEventId = uuid();
-
-  const row = {
-    id: websiteEventId,
+  return {
+    id: uuid(),
     websiteId,
     sessionId,
     visitId,
@@ -138,6 +135,12 @@ async function relationalQuery({
     ttfb,
     createdAt,
   };
+}
+
+async function relationalQuery(args: SaveEventArgs) {
+  const { websiteId, sessionId, eventData, urlPath, eventName, createdAt } = args;
+  const row = buildEventRow(args);
+  const websiteEventId = row.id;
   await prisma.client.websiteEvent.create({ data: row });
 
   if (eventData) {
